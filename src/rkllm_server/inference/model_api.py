@@ -8,20 +8,25 @@ Provides endpoints for:
 - Pull models from HuggingFace
 """
 
-from typing import Any, Dict, Optional
+import threading
+import time
+from typing import Any, Dict, List, Optional
 
-from model_manager import ModelFile, ModelManager, ModelPuller
-
-from rkllm_server.utils.utils import ModelMetadata
-
+from rkllm_server.core import rkllm as rkllm_module
+from rkllm_server.utils.utils import ModelMetadata, Config
 
 class ModelAPI:
     """API for model management"""
 
-    def __init__(self, model_folder: str, platform: str = "rk3588"):
+    def __init__(
+        self, model_folder: str, config: "type[Config]", platform: str = "rk3588"
+    ):
         """Initialize Model API"""
-        self.manager = ModelManager(model_folder, platform)
+        from rkllm_server.inference import ModelPuller
+
         self.puller = ModelPuller(model_folder)
+        self.config = config
+        self.manager = self.config.model_manager
 
     def listModels(self) -> Dict[str, Any]:
         """List all available models"""
@@ -120,12 +125,12 @@ class ModelAPI:
 
         try:
             import os
+            from rkllm_server.inference import ModelFile
 
             model_dir = os.path.dirname(model_path)
 
             # Create ModelMetadata from dict
             model_meta = ModelMetadata(**metadata)
-
             success = ModelFile.createModelfile(model_dir, model_meta)
 
             if success:
@@ -154,3 +159,101 @@ class ModelAPI:
             return {"success": False, "error": f"No modelfile found for: {model_name}"}
 
         return {"success": True, "modelfile": metadata.to_dict()}
+
+    def generateResponse(
+        self, prompt: str, history: Optional[List[Dict]] = None, stream: bool = True
+    ) -> str:
+        """Generate response from the model with conversation context."""
+
+        if self.config.rkllm_model is None:
+            return "❌ Model not initialized"
+
+        try:
+            with self.config.lock:
+                # Build context from history
+                context = ""
+                if history:
+                    context = self.config.session_manager.buildContextFromHistory(
+                        history
+                    )
+
+                # Combine context with current prompt
+                full_prompt = context + prompt if context else prompt
+
+                # Reset global state
+                rkllm_module.global_text = []
+                rkllm_module.global_state = -1
+
+                # Run model inference in a thread
+                model_thread = threading.Thread(
+                    target=self.config.rkllm_model.run,
+                    args=("user", False, full_prompt),
+                )
+                model_thread.start()
+
+                # Collect output with polling
+                full_output = ""
+                while model_thread.is_alive() or len(rkllm_module.global_text) > 0:
+                    while len(rkllm_module.global_text) > 0:
+                        full_output += rkllm_module.global_text.pop(0)
+                        time.sleep(0.001)
+
+                    if model_thread.is_alive():
+                        time.sleep(0.01)
+
+                model_thread.join()
+                response = full_output
+
+            return response
+
+        except Exception as e:
+            return f"❌ Error: {str(e)}"
+
+    def generateResponseStreaming(
+        self, prompt: str, history: Optional[List[Dict]] = None
+    ):
+        """Generate response with streaming (yields tokens in real-time)."""
+
+        if self.config.rkllm_model is None:
+            yield "❌ Model not initialized"
+            return
+
+        try:
+            with self.config.lock:
+                # Build context from history
+                context = ""
+                if history:
+                    context = self.config.session_manager.buildContextFromHistory(
+                        history
+                    )
+
+                # Combine context with current prompt
+                full_prompt = context + prompt if context else prompt
+
+                # Reset global state
+                rkllm_module.global_text = []
+                rkllm_module.global_state = -1
+
+                # Run model inference in a thread
+                model_thread = threading.Thread(
+                    target=self.config.rkllm_model.run,
+                    args=("user", False, full_prompt),
+                )
+                model_thread.start()
+
+                # Stream output token by token
+                streamed_output = ""
+                while model_thread.is_alive() or len(rkllm_module.global_text) > 0:
+                    while len(rkllm_module.global_text) > 0:
+                        token = rkllm_module.global_text.pop(0)
+                        streamed_output += token
+                        yield streamed_output
+                        time.sleep(0.001)
+
+                    if model_thread.is_alive():
+                        time.sleep(0.01)
+
+                model_thread.join()
+
+        except Exception as e:
+            yield f"❌ Error: {str(e)}"

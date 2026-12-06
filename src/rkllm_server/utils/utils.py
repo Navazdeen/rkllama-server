@@ -1,5 +1,16 @@
 from dataclasses import asdict, dataclass
-from typing import Callable, Dict
+import threading
+from typing import Callable, Dict, List, Optional, TypedDict, TYPE_CHECKING
+
+from rkllm_server.core.rkllm import RKLLM
+from rkllm_server.db.chat_database import ChatDatabase, sessionManager
+
+if TYPE_CHECKING:
+    from rkllm_server.inference import (
+        ModelAPI,
+        ModelManager,
+        ModelResourceManager,
+    )
 
 
 @dataclass
@@ -11,7 +22,7 @@ class DownloadProgress:
     filename: str = ""
     percent: float = 0.0
 
-    def format_size(self, size_bytes: int) -> str:
+    def format_size(self, size_bytes: int | float) -> str:
         """Format bytes to human-readable format"""
         for unit in ["B", "KB", "MB", "GB"]:
             if size_bytes < 1024.0:
@@ -105,3 +116,49 @@ class ModelMetadata:
     def from_dict(cls, data: Dict) -> "ModelMetadata":
         """Create from dictionary"""
         return cls(**data)
+
+
+class ThinkingUpdates(TypedDict):
+    """Type definition for thinking updates storage"""
+
+    current: List[str]
+    lock: threading.Lock
+
+
+class Config:
+    """
+    Container for global variables used across the Gradio app.
+    """
+
+    # Global variables
+    rkllm_model: RKLLM | None = None
+    model_name: str = ""
+    target_platform: str = "rk3588"
+    lock = threading.Lock()
+    model_manager: Optional["ModelManager"] = None
+    resource_manager: Optional["ModelResourceManager"] = None
+    model_api: Optional["ModelAPI"] = None
+    session_manager: Optional["sessionManager"] = None
+
+    # Session management with database
+    sessions: Dict[str, List[Dict]] = {}
+    current_session_id: str | None = None
+    current_chat_id = None
+    current_chat_title: str | None = None
+    chat_db: Optional[ChatDatabase] = None
+    title_updated_for_chat = {}
+    # Configuration parameters for web search and thinking
+    search_config = {
+        "n_iterations": 3,  # Default iterations
+        "max_results": 3,  # Default max results per search
+        "info_length_threshold": 500,  # Default info threshold
+    }
+
+    # Thinking phase updates storage (for live updates)
+    thinking_updates: ThinkingUpdates = {
+        "current": [],
+        "lock": threading.Lock(),
+    }
+    # Configuration
+    MAX_HISTORY_MESSAGES = 20  # Keep last N messages before summarizing
+    MAX_CONTEXT_LENGTH = 4000  # Max tokens for context to model

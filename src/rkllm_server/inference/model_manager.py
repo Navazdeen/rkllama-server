@@ -15,10 +15,12 @@ import subprocess
 import threading
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
-from rkllm_server.utils.utils import DownloadProgress, ModelMetadata
+from rkllm_server.inference import ModelAPI
+from rkllm_server.utils.utils import DownloadProgress, ModelMetadata, Config
+from rkllm_server.core.rkllm import RKLLM
 
 
 class ModelFile:
@@ -72,139 +74,6 @@ class ModelFile:
         except Exception as e:
             print(f"❌ Error parsing modelfile string: {e}")
             return None
-
-
-class ModelManager:
-    """Manages model discovery, loading, and switching"""
-
-    def __init__(self, model_folder: str, platform: str = "rk3588"):
-        """
-        Initialize Model Manager
-
-        Args:
-            model_folder: Path to folder containing models
-            platform: Target platform (rk3588, rk3576, rk3562, rv1126b)
-        """
-        self.model_folder = Path(model_folder)
-        self.platform = platform
-        self.lock = threading.Lock()
-        self.current_model_name: Optional[str] = None
-        self.models_cache: Dict[str, Dict[str, Any]] = {}
-        self.model_metadata: Dict[str, ModelMetadata] = {}
-
-        # Ensure model folder exists
-        self.model_folder.mkdir(parents=True, exist_ok=True)
-
-        print(f"📁 Model Manager initialized with folder: {self.model_folder}")
-        print(f"🎯 Target platform: {self.platform}")
-
-    def discoverModels(self) -> Dict[str, str]:
-        """
-        Discover all available models in model folder
-
-        Returns:
-            Dict mapping model name to model path
-        """
-        models = {}
-
-        if not self.model_folder.exists():
-            print(f"⚠️  Model folder does not exist: {self.model_folder}")
-            return models
-
-        # Look for model folders containing .rkllm files
-        for item in self.model_folder.iterdir():
-            if not item.is_dir():
-                continue
-
-            model_name = item.name
-
-            # Check for .rkllm model files
-            rkllm_files = list(item.glob("*.rkllm"))
-
-            if rkllm_files:
-                model_path = str(rkllm_files[0])  # Use first .rkllm file found
-                models[model_name] = model_path
-
-                # Load metadata if available
-                metadata = ModelFile.parseModelfile(str(item))
-                if metadata:
-                    self.model_metadata[model_name] = metadata
-
-                self.models_cache[model_name] = {
-                    "path": model_path,
-                    "name": model_name,
-                    "discovered_at": datetime.now().isoformat(),
-                }
-
-        print(f"✅ Discovered {len(models)} models: {list(models.keys())}")
-        return dict(sorted(models.items(), key=lambda x: x[0]))
-
-    def getAvailableModels(self) -> Dict[str, Dict[str, Any]]:
-        """Get all available models with metadata"""
-        self.discoverModels()
-        return self.models_cache
-
-    def getModelInfo(self, model_name: str) -> Optional[Dict[str, Any]]:
-        """Get information about a specific model"""
-        if model_name not in self.models_cache:
-            self.discoverModels()
-
-        if model_name not in self.models_cache:
-            return None
-
-        info = self.models_cache[model_name].copy()
-
-        # Add metadata if available
-        if model_name in self.model_metadata:
-            info["metadata"] = self.model_metadata[model_name].to_dict()
-
-        return info
-
-    def getModelPath(self, model_name: str) -> Optional[str]:
-        """Get path to specific model"""
-        if model_name not in self.models_cache:
-            self.discoverModels()
-
-        if model_name in self.models_cache:
-            return self.models_cache[model_name]["path"]
-
-        return None
-
-    def getModelMetadata(self, model_name: str) -> Optional[ModelMetadata]:
-        """Get metadata for a model"""
-        if model_name not in self.model_metadata:
-            # Try to load from modelfile
-            model_path = self.getModelPath(model_name)
-            if model_path:
-                model_dir = os.path.dirname(model_path)
-                metadata = ModelFile.parseModelfile(model_dir)
-                if metadata:
-                    self.model_metadata[model_name] = metadata
-
-        return self.model_metadata.get(model_name)
-
-    def setCurrentModel(self, model_name: str) -> bool:
-        """Set current model"""
-        if model_name not in self.models_cache:
-            self.discoverModels()
-
-        if model_name not in self.models_cache:
-            print(f"❌ Model not found: {model_name}")
-            return False
-
-        self.current_model_name = model_name
-        print(f"✅ Current model set to: {model_name}")
-        return True
-
-    def getCurrentModel(self) -> Optional[str]:
-        """Get current model name"""
-        return self.current_model_name
-
-    def getCurrentModelPath(self) -> Optional[str]:
-        """Get current model path"""
-        if not self.current_model_name:
-            return None
-        return self.getModelPath(self.current_model_name)
 
 
 class ModelPuller:
@@ -480,10 +349,11 @@ class ModelPuller:
 class ModelResourceManager:
     """Manage model resource cleanup and memory"""
 
-    def __init__(self):
+    def __init__(self, config: type[Config]):
         """Initialize resource manager"""
         self.current_model_handle = None
         self.lock = threading.Lock()
+        self.config = config
 
     def cleanupModel(self, model_handle: Any) -> bool:
         """
@@ -540,23 +410,301 @@ class ModelResourceManager:
         return self.current_model_handle
 
 
-# Convenience functions
-def discoverModels(model_folder: str) -> Dict[str, str]:
-    """Convenience function to discover models"""
-    manager = ModelManager(model_folder)
-    manager.discoverModels()
-    return {name: info["path"] for name, info in manager.getAvailableModels().items()}
+class ModelManager:
+    """Manages model discovery, loading, and switching"""
 
+    _instance: Optional["ModelManager"] = None
+    _lock: threading.Lock = threading.Lock()
 
-def getModelMetadata(model_folder: str, model_name: str) -> Optional[ModelMetadata]:
-    """Convenience function to get model metadata"""
-    manager = ModelManager(model_folder)
-    return manager.getModelMetadata(model_name)
+    def __init__(
+        self, model_folder: str, config: type[Config], platform: str = "rk3588"
+    ):
+        """
+        Initialize Model Manager
 
+        Args:
+            model_folder: Path to folder containing models
+            platform: Target platform (rk3588, rk3576, rk3562, rv1126b)
+        """
+        self.model_folder = Path(model_folder)
+        self.platform = platform
+        self.lock = threading.Lock()
+        self.current_model_name: Optional[str] = None
+        self.models_cache: Dict[str, Dict[str, Any]] = {}
+        self.model_metadata: Dict[str, ModelMetadata] = {}
 
-def pullModelFromHf(
-    model_folder: str, hf_url: str, model_name: Optional[str] = None
-) -> Tuple[bool, str]:
-    """Convenience function to pull model from HuggingFace"""
-    puller = ModelPuller(model_folder)
-    return puller.pullModel(hf_url, model_name)
+        # Ensure model folder exists
+        self.model_folder.mkdir(parents=True, exist_ok=True)
+        self.config = config
+
+        print(f"📁 Model Manager initialized with folder: {self.model_folder}")
+        print(f"🎯 Target platform: {self.platform}")
+
+    def discoverModels(self) -> Dict[str, str]:
+        """
+        Discover all available models in model folder
+
+        Returns:
+            Dict mapping model name to model path
+        """
+        models = {}
+
+        if not self.model_folder.exists():
+            print(f"⚠️  Model folder does not exist: {self.model_folder}")
+            return models
+
+        # Look for model folders containing .rkllm files
+        for item in self.model_folder.iterdir():
+            if not item.is_dir():
+                continue
+
+            model_name = item.name
+
+            # Check for .rkllm model files
+            rkllm_files = list(item.glob("*.rkllm"))
+
+            if rkllm_files:
+                model_path = str(rkllm_files[0])  # Use first .rkllm file found
+                models[model_name] = model_path
+
+                # Load metadata if available
+                metadata = ModelFile.parseModelfile(str(item))
+                if metadata:
+                    self.model_metadata[model_name] = metadata
+
+                self.models_cache[model_name] = {
+                    "path": model_path,
+                    "name": model_name,
+                    "discovered_at": datetime.now().isoformat(),
+                }
+
+        print(f"✅ Discovered {len(models)} models: {list(models.keys())}")
+        return {
+            name: info["path"]
+            for name, info in sorted(
+                self.getAvailableModels().items(), key=lambda x: x[0]
+            )
+        }
+
+    def getAvailableModels(self) -> Dict[str, Dict[str, Any]]:
+        """Get all available models with metadata"""
+        # self.discoverModels()
+        return self.models_cache
+
+    def getModelInfo(self, model_name: str) -> Optional[Dict[str, Any]]:
+        """Get information about a specific model"""
+        if model_name not in self.models_cache:
+            self.discoverModels()
+
+        if model_name not in self.models_cache:
+            return None
+
+        info = self.models_cache[model_name].copy()
+
+        # Add metadata if available
+        if model_name in self.model_metadata:
+            info["metadata"] = self.model_metadata[model_name].to_dict()
+
+        return info
+
+    def getModelPath(self, model_name: str) -> Optional[str]:
+        """Get path to specific model"""
+        if model_name not in self.models_cache:
+            self.discoverModels()
+
+        if model_name in self.models_cache:
+            return self.models_cache[model_name]["path"]
+
+        return None
+
+    def getModelMetadata(self, model_name: str) -> Optional[ModelMetadata]:
+        """Get metadata for a model"""
+        if model_name not in self.model_metadata:
+            # Try to load from modelfile
+            model_path = self.getModelPath(model_name)
+            if model_path:
+                model_dir = os.path.dirname(model_path)
+                metadata = ModelFile.parseModelfile(model_dir)
+                if metadata:
+                    self.model_metadata[model_name] = metadata
+
+        return self.model_metadata.get(model_name)
+
+    def setCurrentModel(self, model_name: str) -> bool:
+        """Set current model"""
+        if model_name not in self.models_cache:
+            self.discoverModels()
+
+        if model_name not in self.models_cache:
+            print(f"❌ Model not found: {model_name}")
+            return False
+
+        self.current_model_name = model_name
+        print(f"✅ Current model set to: {model_name}")
+        return True
+
+    def getCurrentModel(self) -> Optional[str]:
+        """Get current model name"""
+        return self.current_model_name
+
+    def getCurrentModelPath(self) -> Optional[str]:
+        """Get current model path"""
+        if not self.current_model_name:
+            return None
+        return self.getModelPath(self.current_model_name)
+
+    @staticmethod
+    def updateThinkingDisplay(message: str):
+        """Add a thinking update message for UI display."""
+        with Config.thinking_updates["lock"]:
+            Config.thinking_updates["current"].append(message)
+
+    @staticmethod
+    def getThinkingUpdates() -> List[str]:
+        """Get current thinking updates and clear them."""
+        with Config.thinking_updates["lock"]:
+            updates = Config.thinking_updates["current"].copy()
+            Config.thinking_updates["current"].clear()
+            return updates
+
+    # Helper function for human-readable file size formatting
+    @staticmethod
+    def formatFileSize(size_bytes: int | float) -> str:
+        """Convert bytes to human-readable format (B, KB, MB, GB, TB)"""
+        for unit in ["B", "KB", "MB", "GB", "TB"]:
+            if size_bytes < 1024.0:
+                return f"{size_bytes:.2f}{unit}"
+            size_bytes /= 1024.0
+        return f"{size_bytes:.2f}TB"
+
+    @staticmethod
+    def initializeModel(model_path: str, platform: str, model_id: str = "qwen") -> bool:
+        """Initialize the RKLLM model from model path."""
+        try:
+            print(f"🔧 Initializing RKLLM model from {model_path}...")
+            print(f"   Platform: {platform}")
+
+            ModelManager.rkllm_model = RKLLM(model_path=model_path)
+            Config.model_name = model_id
+            Config.target_platform = platform
+
+            # Initialize default session
+            Config.sessions["session_1"] = []
+            Config.current_session_id = "session_1"
+
+            print("✅ Model initialized successfully")
+            return True
+
+        except Exception as e:
+            print(f"❌ Failed to initialize model: {str(e)}")
+            return False
+
+    @staticmethod
+    def initializeModelManager(
+        model_folder: str, platform: str, config: type[Config]
+    ) -> bool:
+        """Initialize model manager from folder."""
+        try:
+            print(f"🔧 Initializing Model Manager from {model_folder}...")
+
+            ModelManager.model_manager = ModelManager(
+                model_folder=model_folder, config=config, platform=platform
+            )
+            ModelManager.resource_manager = ModelResourceManager(config=config)
+            ModelManager.model_api = ModelAPI(
+                model_folder=model_folder, platform=platform, config=config
+            )
+            Config.target_platform = platform
+            # Discover available models
+            models = ModelManager.model_manager.discoverModels()
+
+            if not models:
+                print("❌ No models found in model folder")
+                return False
+
+            # Load first available model
+            first_model = list(models.keys())[0]
+            first_model_path = models[first_model]
+
+            print(f"📦 Loading first available model: {first_model}")
+
+            if ModelManager.initializeModel(first_model_path, platform, first_model):
+                ModelManager.model_manager.setCurrentModel(first_model)
+                return True
+
+            return False
+
+        except Exception as e:
+            print(f"❌ Failed to initialize model manager: {str(e)}")
+            import traceback
+
+            traceback.print_exc()
+            return False
+
+    @staticmethod
+    def switchToModel(model_name_to_load: str) -> Tuple[bool, str]:
+        """Switch to a different model"""
+        if not ModelManager.model_manager:
+            return False, "❌ Model manager not initialized"
+
+        try:
+            model_path = ModelManager.model_manager.getModelPath(model_name_to_load)
+            if not model_path:
+                return False, f"❌ Model not found: {model_name_to_load}"
+
+            print(f"🔄 Switching to model: {model_name_to_load}")
+
+            # Cleanup old model
+            with Config.lock:
+                if ModelManager.resource_manager:
+                    old_model = Config.rkllm_model
+
+                    # Create new model
+                    Config.rkllm_model = RKLLM(model_path=model_path)
+                    model_name = model_name_to_load
+
+                    # Cleanup old model
+                    if old_model:
+                        try:
+                            if hasattr(old_model, "releaseGPU"):
+                                old_model.release()
+                        except:
+                            pass
+
+                    print(f"✅ Switched to model: {model_name_to_load}")
+                    ModelManager.model_manager.setCurrentModel(model_name_to_load)
+                    return True, f"✅ Switched to model: {model_name_to_load}"
+
+            return False, "❌ Failed to switch model"
+
+        except Exception as e:
+            print(f"❌ Error switching model: {str(e)}")
+            return False, f"❌ Error: {str(e)}"
+
+    @staticmethod
+    def pullModelFromHf(
+        hf_url: str, model_name: Optional[str] = None
+    ) -> Tuple[bool, str]:
+        """Pull a model from HuggingFace"""
+        if not ModelManager.model_api:
+            return False, "❌ Model API not initialized"
+
+        try:
+            print(f"📥 Pulling model from: {hf_url}")
+            result = ModelManager.model_api.pullModel(hf_url, model_name)
+
+            if result.get("success"):
+                return True, result.get("message", "✅ Model pulled successfully")
+            else:
+                return False, result.get("message", "❌ Failed to pull model")
+
+        except Exception as e:
+            return False, f"❌ Error pulling model: {str(e)}"
+
+    @classmethod
+    def getInstance(cls, model_folder: str, platform: str = "rk3588") -> "ModelManager":
+        """Get singleton instance of ModelManager"""
+        with cls._lock:
+            if cls._instance is None:
+                cls._instance = ModelManager(model_folder, platform)
+        return cls._instance

@@ -11,7 +11,6 @@ Usage:
 
 import argparse
 import json
-import re
 import sys
 from datetime import datetime
 from typing import Any, Dict, List

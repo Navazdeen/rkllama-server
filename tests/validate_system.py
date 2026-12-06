@@ -8,7 +8,6 @@ import uuid
 
 sys.path.insert(0, '/home/navazdeen/rkllama-server/rkllm_server')
 
-import json
 
 from chat_database import DB_PATH, ChatDatabase
 

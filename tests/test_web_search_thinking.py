@@ -10,13 +10,12 @@ import os
 import sys
 import time
 import unittest
-from datetime import datetime, timedelta
 
 # Add rkllm_server to path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'rkllm_server'))
 
-from thinking_engine import ThinkingEngine, get_thinking_engine, parse_thinking_response
-from web_search import SearchCache, WebSearcher, get_web_searcher, search_web
+from thinking_engine import ThinkingEngine, get_thinking_engine
+from web_search import SearchCache, WebSearcher, get_web_searcher
 
 
 class TestSearchCache(unittest.TestCase):

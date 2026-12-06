@@ -15,10 +15,8 @@ import logging
 import os
 import sys
 import threading
-import time
 import unittest
-from typing import Dict, List
-from unittest.mock import MagicMock, Mock, patch
+from typing import List
 
 # Add parent directories to path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))

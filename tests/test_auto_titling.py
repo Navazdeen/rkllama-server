@@ -7,7 +7,6 @@ import sys
 sys.path.insert(0, '/home/navazdeen/rkllama-server')
 
 import os
-from datetime import datetime
 
 from rkllm_server.db.chat_database import ChatDatabase
 
@@ -35,7 +34,7 @@ def test_auto_titling():
     chat_info = db.getChat(chat_id)
     print(f"  Initial title: '{chat_info['title']}'")
     assert "Chat with" in chat_info['title'], "Initial title should contain 'Chat with'"
-    initial_title = chat_info['title']
+    chat_info['title']
     
     # Test 2: Add first user message and check if title updates
     print("\n📝 Test 2: Add first user message")

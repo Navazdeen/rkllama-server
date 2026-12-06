@@ -9,9 +9,7 @@ Tests for:
 """
 
 import threading
-import time
 import unittest
-from typing import Dict, List
 
 
 class TestConfigurationParameters(unittest.TestCase):

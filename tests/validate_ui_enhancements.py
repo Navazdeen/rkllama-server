@@ -16,8 +16,6 @@ import logging
 import os
 import subprocess
 import sys
-import time
-from typing import Dict, List, Tuple
 
 # Configure logging
 logging.basicConfig(
@@ -208,7 +206,7 @@ def validate_response_concatenation_fix(report: ValidationReport):
         chat_history = chat_history + [{"role": "user", "content": "Q1"}]
         chat_history = chat_history + [{"role": "assistant", "content": "A1"}]
         
-        first_exchange_len = len(chat_history)
+        len(chat_history)
         
         # Second exchange
         chat_history = chat_history + [{"role": "user", "content": "Q2"}]

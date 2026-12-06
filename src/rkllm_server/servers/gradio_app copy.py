@@ -23,14 +23,17 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import gradio as gr
-from model_api import ModelAPI
-from model_manager import ModelManager, ModelResourceManager
-from thinking_engine import (
-    format_thinking_display,
-    inject_thinking,
-    parse_thinking_response,
+from rkllm_server.inference import (
+    ModelAPI,
+    ModelManager,
+    ModelResourceManager,
+    formatThinkingDisplay,
+    injectThinking,
+    parseThinkingResponse,
+    ContentExtractor,
+    QueryOptimizer,
+    searchWeb,
 )
-from web_search import ContentExtractor, QueryOptimizer, search_web
 
 import rkllm_server.core.rkllm as rkllm_module
 from rkllm_server.core.rkllm import RKLLM
@@ -64,13 +67,13 @@ search_config = {
 thinking_updates = {"current": [], "lock": threading.Lock()}  # Current thinking updates
 
 
-def update_thinking_display(message: str):
+def updateThinkingDisplay(message: str):
     """Add a thinking update message for UI display."""
     with thinking_updates["lock"]:
         thinking_updates["current"].append(message)
 
 
-def get_thinking_updates() -> List[str]:
+def getThinkingUpdates() -> List[str]:
     """Get current thinking updates and clear them."""
     with thinking_updates["lock"]:
         updates = thinking_updates["current"].copy()
@@ -79,7 +82,7 @@ def get_thinking_updates() -> List[str]:
 
 
 # Helper function for human-readable file size formatting
-def format_file_size(size_bytes: int) -> str:
+def formatFileSize(size_bytes: int) -> str:
     """Convert bytes to human-readable format (B, KB, MB, GB, TB)"""
     for unit in ["B", "KB", "MB", "GB", "TB"]:
         if size_bytes < 1024.0:
@@ -157,7 +160,7 @@ def initializeModelManager(model_folder: str, platform: str) -> bool:
         return False
 
 
-def switch_to_model(model_name_to_load: str) -> Tuple[bool, str]:
+def switchToModel(model_name_to_load: str) -> Tuple[bool, str]:
     """Switch to a different model"""
     global rkllm_model, model_name, target_platform, resource_manager
 
@@ -201,9 +204,7 @@ def switch_to_model(model_name_to_load: str) -> Tuple[bool, str]:
         return False, f"❌ Error: {str(e)}"
 
 
-def pull_model_from_hf(
-    hf_url: str, model_name: Optional[str] = None
-) -> Tuple[bool, str]:
+def pullModelFromHf(hf_url: str, model_name: Optional[str] = None) -> Tuple[bool, str]:
     """Pull a model from HuggingFace"""
     if not model_api:
         return False, "❌ Model API not initialized"
@@ -221,7 +222,7 @@ def pull_model_from_hf(
         return False, f"❌ Error pulling model: {str(e)}"
 
 
-def create_new_session() -> str:
+def createNewSession() -> str:
     """Create a new chat session in database."""
     global current_session_id, current_chat_id, current_chat_title, chat_db, sessions
 
@@ -240,7 +241,7 @@ def create_new_session() -> str:
     return chat_id
 
 
-def get_session_list() -> List[str]:
+def getSessionList() -> List[str]:
     """Get list of all chat IDs from database."""
     global chat_db
     if chat_db is None:
@@ -250,7 +251,7 @@ def get_session_list() -> List[str]:
     return [chat["id"] for chat in chats] if chats else []
 
 
-def switch_session(session_id: str) -> Tuple[List[Dict], str]:
+def switchSession(session_id: str) -> Tuple[List[Dict], str | None]:
     """Switch to a different session from database."""
     global current_session_id, current_chat_id, current_chat_title, chat_db, sessions
 
@@ -277,7 +278,7 @@ def switch_session(session_id: str) -> Tuple[List[Dict], str]:
     return chat_history, session_id
 
 
-def delete_session(session_id: str) -> str:
+def deleteSession(session_id: str) -> str:
     """Delete a session from database."""
     global current_session_id, current_chat_id, chat_db, sessions
 
@@ -292,27 +293,27 @@ def delete_session(session_id: str) -> str:
 
         # If deleting current session, switch to another or create new
         if current_session_id == session_id:
-            remaining_chats = get_session_list()
+            remaining_chats = getSessionList()
             if remaining_chats:
                 new_session_id = remaining_chats[0]
-                switch_session(new_session_id)
+                switchSession(new_session_id)
             else:
                 # No chats left, create new one
-                new_session_id = create_new_session()
+                new_session_id = createNewSession()
                 current_session_id = new_session_id
 
         return f"✅ Chat deleted"
     return "❌ Cannot delete chat"
 
 
-def get_current_history() -> List[Dict]:
+def getCurrentHistory() -> List[Dict]:
     """Get current session history."""
     if current_session_id is None:
         return []
     return sessions.get(current_session_id, [])
 
 
-def build_context_from_history(history: List[Dict], max_messages: int = 10) -> str:
+def buildContextFromHistory(history: List[Dict], max_messages: int = 10) -> str:
     """Build context string from recent history for model input."""
     if not history:
         return ""
@@ -332,7 +333,7 @@ def build_context_from_history(history: List[Dict], max_messages: int = 10) -> s
     return context
 
 
-def summarize_history(history: List[Dict]) -> List[Dict]:
+def summarizeHistory(history: List[Dict]) -> List[Dict]:
     """Summarize old messages when history gets too long."""
     if len(history) <= MAX_HISTORY_MESSAGES:
         return history
@@ -365,7 +366,7 @@ def summarize_history(history: List[Dict]) -> List[Dict]:
     return [summary_msg] + messages_to_keep
 
 
-def generate_title_with_model(user_message: str) -> str:
+def generateTitleWithModel(user_message: str) -> str:
     """Use the model to generate a concise title/summary from user message."""
     global rkllm_model, lock
 
@@ -423,7 +424,7 @@ Title:"""
     return ChatDatabase.generateTitleFromMessage(user_message, model_name or "RKLLM")
 
 
-def add_message_to_session(role: str, content: str) -> None:
+def addMessageToSession(role: str, content: str) -> None:
     """Add a message to current session history and save to database."""
     global sessions, current_session_id, current_chat_id, chat_db, current_chat_title, title_updated_for_chat
 
@@ -449,7 +450,7 @@ def add_message_to_session(role: str, content: str) -> None:
 
             if chat_info:
                 # Use model to generate concise title from user message
-                new_title = generate_title_with_model(content)
+                new_title = generateTitleWithModel(content)
 
                 if new_title:
                     # Always update if it's not the auto-generated model title
@@ -470,10 +471,10 @@ def add_message_to_session(role: str, content: str) -> None:
 
     # Summarize if too long
     if len(sessions[current_session_id]) > MAX_HISTORY_MESSAGES:
-        sessions[current_session_id] = summarize_history(sessions[current_session_id])
+        sessions[current_session_id] = summarizeHistory(sessions[current_session_id])
 
 
-def generate_response(
+def generateResponse(
     prompt: str, history: Optional[List[Dict]] = None, stream: bool = True
 ) -> str:
     """Generate response from the model with conversation context."""
@@ -487,7 +488,7 @@ def generate_response(
             # Build context from history
             context = ""
             if history:
-                context = build_context_from_history(history)
+                context = buildContextFromHistory(history)
 
             # Combine context with current prompt
             full_prompt = context + prompt if context else prompt
@@ -521,7 +522,7 @@ def generate_response(
         return f"❌ Error: {str(e)}"
 
 
-def generate_response_streaming(prompt: str, history: Optional[List[Dict]] = None):
+def generateResponseStreaming(prompt: str, history: Optional[List[Dict]] = None):
     """Generate response with streaming (yields tokens in real-time)."""
     global rkllm_model, lock
 
@@ -534,7 +535,7 @@ def generate_response_streaming(prompt: str, history: Optional[List[Dict]] = Non
             # Build context from history
             context = ""
             if history:
-                context = build_context_from_history(history)
+                context = buildContextFromHistory(history)
 
             # Combine context with current prompt
             full_prompt = context + prompt if context else prompt
@@ -567,7 +568,7 @@ def generate_response_streaming(prompt: str, history: Optional[List[Dict]] = Non
         yield f"❌ Error: {str(e)}"
 
 
-def get_chat_display_list() -> List[str]:
+def getChatDisplayList() -> List[str]:
     """Get list of chat IDs with their titles for display."""
     global chat_db
     if chat_db is None:
@@ -577,28 +578,28 @@ def get_chat_display_list() -> List[str]:
     return [chat["id"] for chat in chats] if chats else []
 
 
-def get_chat_id_by_title_index(index: int) -> Optional[str]:
+def getChatIdByTitleIndex(index: int) -> Optional[str]:
     """Get chat ID by its index in the list."""
-    chat_list = get_chat_display_list()
+    chat_list = getChatDisplayList()
     if 0 <= index < len(chat_list):
         return chat_list[index]
     return None
 
 
-def search_chats_by_title(query: str) -> List[str]:
+def searchChatsByTitle(query: str) -> List[str]:
     """Search chats by title or model."""
     global chat_db
     if chat_db is None:
         chat_db = getChatDatabase()
 
     if not query:
-        return get_chat_display_list()
+        return getChatDisplayList()
 
     results = chat_db.searchChats(query)
     return [chat["id"] for chat in results] if results else []
 
 
-def get_chat_titles_dict() -> Dict[str, str]:
+def getChatTitlesDict() -> Dict[str, str]:
     """Get dictionary of chat IDs to their titles."""
     global chat_db
     if chat_db is None:
@@ -668,8 +669,8 @@ def createGradioInterface():
                 )
 
                 # Initialize with chats from database
-                initial_chats = get_chat_display_list()
-                chat_titles = get_chat_titles_dict()
+                initial_chats = getChatDisplayList()
+                chat_titles = getChatTitlesDict()
                 display_choices = [
                     f"{cid[:4]}... - {chat_titles.get(cid, 'Chat')}"
                     for cid in initial_chats
@@ -909,7 +910,7 @@ def createGradioInterface():
         def update_session_info():
             """Update session information display with title."""
             global current_chat_title
-            history = get_current_history()
+            history = getCurrentHistory()
             timestamp = datetime.now().strftime("%H:%M:%S")
             msg_count = len(history)
             title_display = current_chat_title or "New Chat"
@@ -917,8 +918,8 @@ def createGradioInterface():
 
         def update_session_list_display():
             """Generate formatted list of all chats with titles."""
-            chat_ids = get_chat_display_list()
-            chat_titles = get_chat_titles_dict()
+            chat_ids = getChatDisplayList()
+            chat_titles = getChatTitlesDict()
 
             if not chat_ids:
                 return "No chats yet"
@@ -930,15 +931,15 @@ def createGradioInterface():
 
         def get_dropdown_choices():
             """Get formatted dropdown choices with IDs and titles."""
-            chat_ids = get_chat_display_list()
-            chat_titles = get_chat_titles_dict()
+            chat_ids = getChatDisplayList()
+            chat_titles = getChatTitlesDict()
             return [
                 f"{cid[:4]}... - {chat_titles.get(cid, 'Chat')}" for cid in chat_ids
             ]
 
         def on_new_session():
             """Create a new session and update all UI elements."""
-            create_new_session()
+            createNewSession()
             choices = get_dropdown_choices()
             display_value = choices[0] if choices else "New Chat"
 
@@ -948,17 +949,17 @@ def createGradioInterface():
                 update_session_info(),
                 update_session_list_display(),
                 f"✅ New chat created",
-                get_chat_display_list(),
+                getChatDisplayList(),
             )
 
         def on_search_chats(query: str):
             """Search chats by title or model."""
             if not query:
-                chat_ids = get_chat_display_list()
+                chat_ids = getChatDisplayList()
             else:
-                chat_ids = search_chats_by_title(query)
+                chat_ids = searchChatsByTitle(query)
 
-            chat_titles = get_chat_titles_dict()
+            chat_titles = getChatTitlesDict()
             choices = [
                 f"{cid[:4]}... - {chat_titles.get(cid, 'Chat')}" for cid in chat_ids
             ]
@@ -977,13 +978,13 @@ def createGradioInterface():
             try:
                 chat_id_prefix = display_text.split(" - ")[0].replace("...", "").strip()
                 # Find full chat ID
-                all_chats = get_chat_display_list()
+                all_chats = getChatDisplayList()
                 full_chat_id = next(
                     (cid for cid in all_chats if cid.startswith(chat_id_prefix)), None
                 )
 
                 if full_chat_id:
-                    history, _ = switch_session(full_chat_id)
+                    history, _ = switchSession(full_chat_id)
                     return (
                         history,
                         update_session_info(),
@@ -1007,13 +1008,13 @@ def createGradioInterface():
 
             try:
                 chat_id_prefix = display_text.split(" - ")[0].replace("...", "").strip()
-                all_chats = get_chat_display_list()
+                all_chats = getChatDisplayList()
                 full_chat_id = next(
                     (cid for cid in all_chats if cid.startswith(chat_id_prefix)), None
                 )
 
                 if full_chat_id:
-                    msg_result = delete_session(full_chat_id)
+                    msg_result = deleteSession(full_chat_id)
                     choices = get_dropdown_choices()
                     new_value = choices[0] if choices else "New Chat"
 
@@ -1049,9 +1050,9 @@ def createGradioInterface():
             # Add thinking display if enabled and model provided reasoning
             if use_thinking:
                 try:
-                    parsed = parse_thinking_response(response)
+                    parsed = parseThinkingResponse(response)
                     if parsed.get("thinking"):
-                        thinking_display = format_thinking_display(parsed["thinking"])
+                        thinking_display = formatThinkingDisplay(parsed["thinking"])
                         if thinking_display:
                             formatted = (
                                 thinking_display
@@ -1086,7 +1087,7 @@ def createGradioInterface():
                 return
 
             # Get current session history
-            session_history = get_current_history()
+            session_history = getCurrentHistory()
 
             # Add user message to both display and session
             if not chat_history:
@@ -1096,7 +1097,7 @@ def createGradioInterface():
             user_msg = {"role": "user", "content": message}
             chat_history = chat_history + [user_msg]
 
-            add_message_to_session("user", message)
+            addMessageToSession("user", message)
 
             # Clear thinking updates from previous responses
             with thinking_updates["lock"]:
@@ -1127,12 +1128,12 @@ def createGradioInterface():
                         )
 
                         # Update thinking display with configuration
-                        update_thinking_display(
+                        updateThinkingDisplay(
                             f"🔄 Starting information gathering...\n⚙️ Config: {search_config['n_iterations']} iterations, {search_config['max_results']} results/iter, {search_config['info_length_threshold']} char threshold\n"
                         )
 
                         # Yield thinking updates during search phase - FIX for live updates
-                        thinking_display_text = "".join(get_thinking_updates())
+                        thinking_display_text = "".join(getThinkingUpdates())
                         yield chat_history, thinking_display_text
 
                         # Import LoopThinkingEngine to create with configured parameters
@@ -1142,13 +1143,13 @@ def createGradioInterface():
                         def loop_search(query: str, max_results: int = None):
                             if max_results is None:
                                 max_results = search_config["max_results"]
-                            update_thinking_display(
+                            updateThinkingDisplay(
                                 f"🌐 Searching: '{query}' (max {max_results} results)\n"
                             )
-                            results = search_web(query, max_results=max_results)
+                            results = searchWeb(query, max_results=max_results)
                             # Enhance with content extraction
                             extracted = ContentExtractor.extract_from_results(results)
-                            update_thinking_display(
+                            updateThinkingDisplay(
                                 f"✅ Found {len(extracted)} results, extracting content...\n"
                             )
                             return extracted
@@ -1164,12 +1165,12 @@ def createGradioInterface():
                         )
 
                         # Yield thinking updates after search - FIX for live updates
-                        thinking_display_text = "".join(get_thinking_updates())
+                        thinking_display_text = "".join(getThinkingUpdates())
                         yield chat_history, thinking_display_text
 
                         # Use gathered info as augmented message
                         if loop_thinking_results["gathered_info"]:
-                            update_thinking_display(
+                            updateThinkingDisplay(
                                 f"✅ Information gathering complete in {loop_thinking_results['iterations']} iterations\n"
                             )
                             search_context = f"📚 **Gathered Information** ({loop_thinking_results['iterations']} iterations):\n"
@@ -1178,7 +1179,7 @@ def createGradioInterface():
                             search_results = []  # Results embedded in augmented message
 
                             # Yield final thinking updates - FIX for live updates
-                            thinking_display_text = "".join(get_thinking_updates())
+                            thinking_display_text = "".join(getThinkingUpdates())
                             yield chat_history, thinking_display_text
 
                             print(
@@ -1188,10 +1189,10 @@ def createGradioInterface():
                     # Step 3: Regular search if not using loop thinking
                     elif use_search:
                         print(f"   Config: max_results={search_config['max_results']}")
-                        update_thinking_display(
+                        updateThinkingDisplay(
                             f"🌐 Searching: '{optimized_query}' (max {search_config['max_results']} results)\n"
                         )
-                        search_results = search_web(
+                        search_results = searchWeb(
                             optimized_query, max_results=search_config["max_results"]
                         )
                         if search_results:
@@ -1205,13 +1206,13 @@ def createGradioInterface():
                                     "snippet", ""
                                 )
                                 search_context += f"\n{i}. [{result.get('title', 'Source')}]({result.get('url', '#')})\n   {content[:200]}..."
-                            update_thinking_display(
+                            updateThinkingDisplay(
                                 f"✅ Web search complete: {len(search_results)} results found\n"
                             )
                             augmented_message = search_context + "\n\n" + message
 
                             # Yield thinking updates during web search - FIX for live updates
-                            thinking_display_text = "".join(get_thinking_updates())
+                            thinking_display_text = "".join(getThinkingUpdates())
                             yield chat_history, thinking_display_text
 
                             print(
@@ -1227,7 +1228,7 @@ def createGradioInterface():
             # Inject thinking prompt if enabled (and not already using loop thinking)
             if use_thinking and not loop_thinking_results:
                 try:
-                    augmented_message = inject_thinking(
+                    augmented_message = injectThinking(
                         augmented_message, pattern="chain_of_thought"
                     )
                     print(f"💭 Thinking mode enabled")
@@ -1240,14 +1241,14 @@ def createGradioInterface():
                     # Streaming mode with context - use generator
                     response_text = ""
                     # BUG FIX: Properly append assistant message instead of replacing
-                    for partial_response in generate_response_streaming(
+                    for partial_response in generateResponseStreaming(
                         augmented_message,
                         history=session_history if use_context else None,
                     ):
                         response_text = partial_response
 
                         # Get latest thinking updates
-                        latest_thinking_updates = get_thinking_updates()
+                        latest_thinking_updates = getThinkingUpdates()
                         thinking_display_text = "".join(latest_thinking_updates)
 
                         # Format response with thinking steps if available
@@ -1279,17 +1280,17 @@ def createGradioInterface():
                         yield updated_history, thinking_display_text
 
                     # Final update to session
-                    add_message_to_session("assistant", response_text)
+                    addMessageToSession("assistant", response_text)
                 else:
                     # Non-streaming mode - return result
-                    response = generate_response(
+                    response = generateResponse(
                         augmented_message,
                         history=session_history if use_context else None,
                         stream=False,
                     )
 
                     # Get all thinking updates
-                    latest_thinking_updates = get_thinking_updates()
+                    latest_thinking_updates = getThinkingUpdates()
                     thinking_display_text = "".join(latest_thinking_updates)
 
                     # Format response with thinking steps if available
@@ -1307,7 +1308,7 @@ def createGradioInterface():
                     chat_history = list(chat_history) + [
                         {"role": "assistant", "content": formatted_response}
                     ]
-                    add_message_to_session("assistant", response)
+                    addMessageToSession("assistant", response)
                     # Must yield for generator function - FIX: include thinking display
                     yield chat_history, thinking_display_text
 
@@ -1359,7 +1360,7 @@ def createGradioInterface():
 
         def sync_chatbot_with_session():
             """Sync chatbot with current session storage - ensures display matches backend."""
-            return get_current_history()
+            return getCurrentHistory()
 
         def apply_search_config(n_iter: int, max_res: int, info_len: int):
             """Apply search configuration settings."""
@@ -1693,10 +1694,10 @@ def createGradioInterface():
                 for rkllm_file in rkllm_files:
                     file_size = rkllm_file.stat().st_size
                     total_size += file_size
-                    file_size_str = format_file_size(file_size)
+                    file_size_str = formatFileSize(file_size)
                     file_info += f"  • {rkllm_file.name} ({file_size_str})\n"
 
-                total_size_str = format_file_size(total_size)
+                total_size_str = formatFileSize(total_size)
                 file_info += f"\n✅ Total size: {total_size_str}"
                 file_info += f"\n✅ Model ready to use!"
 
@@ -1729,12 +1730,12 @@ def createGradioInterface():
             global current_session_id, current_chat_id, current_chat_title
 
             # Ensure database is initialized
-            chat_ids = get_chat_display_list()
+            chat_ids = getChatDisplayList()
 
             # BUG FIX: Preserve selected conversation on server restart
             # If no current session set, get the most recently modified chat
             if not chat_ids:
-                current_session_id = create_new_session()
+                current_session_id = createNewSession()
                 current_chat_id = current_session_id
                 chat_ids = [current_session_id]
             elif current_session_id is None or current_session_id not in chat_ids:
@@ -1746,27 +1747,25 @@ def createGradioInterface():
                         # Get most recently modified (should be first in list if db sorts correctly)
                         current_session_id = chats[0]["id"]
                         current_chat_id = current_session_id
-                        switch_session(current_session_id)
+                        switchSession(current_session_id)
                     else:
                         current_session_id = (
-                            chat_ids[0] if chat_ids else create_new_session()
+                            chat_ids[0] if chat_ids else createNewSession()
                         )
                         current_chat_id = current_session_id
                 else:
-                    current_session_id = (
-                        chat_ids[0] if chat_ids else create_new_session()
-                    )
+                    current_session_id = chat_ids[0] if chat_ids else createNewSession()
                     current_chat_id = current_session_id
 
             choices = get_dropdown_choices()
             # Get display value for current session
             display_value = None
             if current_session_id:
-                chat_titles = get_chat_titles_dict()
+                chat_titles = getChatTitlesDict()
                 display_value = f"{current_session_id[:4]}... - {chat_titles.get(current_session_id, 'Chat')}"
 
             display_value = display_value or (choices[0] if choices else "New Chat")
-            history = get_current_history()
+            history = getCurrentHistory()
 
             return (
                 gr.Dropdown(choices=choices, value=display_value),

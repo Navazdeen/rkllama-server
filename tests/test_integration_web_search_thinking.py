@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'rkllm_server'))
 # Now try importing - this should find the modules in rkllm_server
 # But we also need to ensure duckduckgo_search is available
 try:
-    from duckduckgo_search import DDGS
+    pass
 except ImportError:
     print("⚠️  duckduckgo_search not in sys.path, trying system python...")
 
@@ -66,7 +66,7 @@ def test_thinking_mode_integration():
     print("💭 TEST 2: THINKING MODE INTEGRATION")
     print("="*70)
     
-    engine = get_thinking_engine()
+    get_thinking_engine()
     
     # Test prompt injection
     query = "What is the capital of France and why?"
@@ -116,7 +116,7 @@ def test_combined_features():
     print("="*70)
     
     searcher = get_web_searcher()
-    engine = get_thinking_engine()
+    get_thinking_engine()
     
     query = "How has AI evolved in the last year?"
     

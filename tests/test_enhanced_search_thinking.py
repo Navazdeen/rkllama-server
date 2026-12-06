@@ -14,8 +14,6 @@ import logging
 import os
 import sys
 import unittest
-from datetime import datetime
-from typing import Dict, List
 
 # Add parent directory to path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'rkllm_server'))
@@ -86,7 +84,7 @@ class TestQueryOptimizer(unittest.TestCase):
         ]
         
         for query in queries_with_time:
-            optimized = QueryOptimizer.optimize_query(query)
+            QueryOptimizer.optimize_query(query)
             entities = QueryOptimizer.extract_entities(query)
             # Check if time ref detected (either in returned dict or in original query)
             self.assertTrue(entities.get('has_time_ref', False) or any(
